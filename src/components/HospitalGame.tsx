@@ -14,6 +14,10 @@ import {
   ChevronUp,
   Crosshair,
   Gamepad2,
+  MessageSquare,
+  Mic,
+  MicOff,
+  Award,
 } from 'lucide-react';
 import {
   BEDS,
@@ -27,7 +31,7 @@ import {
   WORLD_HEIGHT,
   WORLD_WIDTH,
 } from '../shared/hospitalData';
-import type { ItemType, TriageCode, WorldState } from '../shared/types';
+import type { ItemType, TriageCode, VoiceSignalPayload, WorldState } from '../shared/types';
 import { computeNearestTarget, type InteractionTarget } from '../game/hospitalRenderer';
 import {
   Hospital3DEngine,
@@ -41,6 +45,12 @@ import { EcgMonitorModal } from './EcgMonitorModal';
 import { StationModal } from './StationModal';
 import { VirtualJoystick } from './VirtualJoystick';
 import { PWAInstallButton } from './PWAInstallButton';
+import { ChatVoicePanel } from './ChatVoicePanel';
+import { useVoiceChat, type IncomingVoiceSignal } from '../hooks/useVoiceChat';
+import { useAccount } from '../contexts/AccountContext';
+import { BADGE_DEFS } from '../shared/badges';
+import { TierChip } from './BadgeCard';
+import type { AccountModalTab } from './AccountModal';
 
 interface HospitalGameProps {
   world: WorldState;
@@ -57,6 +67,11 @@ interface HospitalGameProps {
   onCpr: (patientId: string) => void;
   onUseItem: (patientId: string, item: ItemType) => void;
   onDischarge: (patientId: string) => void;
+  onSendChat: (text: string) => void;
+  onSendVoiceState: (enabled: boolean, muted: boolean) => void;
+  onSendVoiceSignal: (targetPlayerId: string, signal: VoiceSignalPayload) => void;
+  incomingVoiceSignal: IncomingVoiceSignal | null;
+  onOpenAccount?: (tab?: AccountModalTab, viewUid?: string | null) => void;
   onLeave: () => void;
 }
 
@@ -115,8 +130,14 @@ export function HospitalGame({
   onCpr,
   onUseItem,
   onDischarge,
+  onSendChat,
+  onSendVoiceState,
+  onSendVoiceSignal,
+  incomingVoiceSignal,
+  onOpenAccount,
   onLeave,
 }: HospitalGameProps) {
+  const { profile } = useAccount();
   const mountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<Hospital3DEngine | null>(null);
   const worldRef = useRef(world);
@@ -151,6 +172,11 @@ export function HospitalGame({
   const [activeBedId, setActiveBedId] = useState<string | null>(null);
   const [activeStationId, setActiveStationId] = useState<string | null>(null);
   const [showPlayersDrawer, setShowPlayersDrawer] = useState(false);
+  const [chatOpen, setChatOpen] = useState(false);
+  const [chatFocusNonce, setChatFocusNonce] = useState(0);
+  const [unreadChat, setUnreadChat] = useState(0);
+  const chatFocusedRef = useRef(false);
+  const lastSeenChatCountRef = useRef((world.chatMessages || []).length);
   const [muted, setMuted] = useState(soundEngine.isMuted());
   const [cameraMode, setCameraMode] = useState<CameraMode>('fps');
   const [hudCollapsed, setHudCollapsed] = useState(false);
@@ -166,6 +192,35 @@ export function HospitalGame({
   const joystickRef = useRef({ x: 0, y: 0 });
   const lastFootstepRef = useRef(0);
   const shockFlashTimerRef = useRef<number | null>(null);
+
+  const voice = useVoiceChat({
+    localPlayerId,
+    players: world.players,
+    localPosRef,
+    onSendVoiceState,
+    onSendSignal: onSendVoiceSignal,
+    incomingSignal: incomingVoiceSignal,
+  });
+  const voiceRef = useRef(voice);
+  voiceRef.current = voice;
+
+  // Track unread chat messages when drawer is closed
+  useEffect(() => {
+    const msgs = world.chatMessages || [];
+    if (chatOpen) {
+      lastSeenChatCountRef.current = msgs.length;
+      setUnreadChat(0);
+    } else if (msgs.length > lastSeenChatCountRef.current) {
+      const added = msgs.length - lastSeenChatCountRef.current;
+      lastSeenChatCountRef.current = msgs.length;
+      setUnreadChat((u) => u + added);
+    }
+  }, [world.chatMessages, chatOpen]);
+
+  // Surface microphone permission errors immediately inside the drawer
+  useEffect(() => {
+    if (voice.micError) setChatOpen(true);
+  }, [voice.micError]);
 
   const activeCheckInPatient = activeCheckInId ? world.patients[activeCheckInId] : undefined;
   const visibleCheckInPatient =
@@ -387,7 +442,7 @@ export function HospitalGame({
         let forwardInput = 0;
         let strafeInput = 0;
 
-        if (!anyModalOpenRef.current) {
+        if (!anyModalOpenRef.current && !chatFocusedRef.current) {
           const keys = keysRef.current;
           if (keys.has('w') || keys.has('arrowup')) forwardInput += 1;
           if (keys.has('s') || keys.has('arrowdown')) forwardInput -= 1;
@@ -520,7 +575,32 @@ export function HospitalGame({
         keysRef.current.clear();
         return;
       }
-      if (anyModalOpenRef.current) return;
+      const activeTag = (document.activeElement as HTMLElement | null)?.tagName;
+      if (activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT') return;
+      if (anyModalOpenRef.current || chatFocusedRef.current) return;
+      if (k === 't') {
+        e.preventDefault();
+        keysRef.current.clear();
+        if (document.pointerLockElement) {
+          try {
+            document.exitPointerLock();
+          } catch {
+            // ignore
+          }
+        }
+        setChatOpen(true);
+        setChatFocusNonce((n) => n + 1);
+        return;
+      }
+      if (k === 'n' && !e.repeat) {
+        e.preventDefault();
+        if (voiceRef.current.voiceActive) {
+          voiceRef.current.toggleMute();
+        } else {
+          voiceRef.current.joinVoice();
+        }
+        return;
+      }
       if (['w', 'a', 's', 'd', 'q', 'r', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'].includes(k)) {
         if (k.startsWith('arrow')) e.preventDefault();
         keysRef.current.add(k);
@@ -889,6 +969,58 @@ export function HospitalGame({
         <div className="pointer-events-auto flex items-center gap-1.5 sm:gap-2">
           <PWAInstallButton compact />
           <button
+            onClick={() => {
+              if (voice.voiceActive) {
+                voice.toggleMute();
+              } else {
+                voice.joinVoice();
+              }
+            }}
+            className={`liquid-glass rounded-2xl p-2 transition cursor-pointer flex items-center gap-1 ${
+              voice.voiceActive
+                ? voice.muted
+                  ? 'border border-red-400/55 text-red-200'
+                  : voice.speakingIds[localPlayerId]
+                  ? 'border border-emerald-400 text-emerald-200 shadow-[0_0_12px_rgba(16,185,129,0.45)]'
+                  : 'border border-emerald-400/50 text-emerald-300'
+                : 'text-white/80 hover:text-white'
+            }`}
+            title={
+              !voice.voiceActive
+                ? 'Attiva Voice Chat (N)'
+                : voice.muted
+                ? 'Riattiva microfono (N)'
+                : 'Silenzia microfono (N)'
+            }
+          >
+            {voice.voiceActive && !voice.muted ? (
+              <Mic className="w-4 h-4" />
+            ) : (
+              <MicOff className="w-4 h-4" />
+            )}
+          </button>
+          <button
+            onClick={() => {
+              setChatOpen((v) => {
+                const next = !v;
+                if (next) setChatFocusNonce((n) => n + 1);
+                return next;
+              });
+            }}
+            className={`relative liquid-glass rounded-2xl px-2.5 py-2 text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer ${
+              chatOpen ? 'border border-teal-300/55 text-teal-200' : 'text-white hover:brightness-115'
+            }`}
+            title="Apri Chat & Voice (T)"
+          >
+            <MessageSquare className="w-4 h-4 text-teal-300" />
+            <span className="hidden lg:inline">Chat</span>
+            {unreadChat > 0 && !chatOpen && (
+              <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-teal-400 text-slate-950 text-[10px] font-black flex items-center justify-center shadow">
+                {unreadChat > 9 ? '9+' : unreadChat}
+              </span>
+            )}
+          </button>
+          <button
             onClick={() => setTouchControlsOn((v) => !v)}
             className={`liquid-glass rounded-2xl p-2 transition cursor-pointer ${
               touchControlsOn ? 'text-teal-300 border border-teal-300/40' : 'text-white/75 hover:text-white'
@@ -912,6 +1044,29 @@ export function HospitalGame({
             <Users className="w-4 h-4 text-teal-300" />
             <span className="tabular-nums">{playerList.length}</span>
           </button>
+          {onOpenAccount && (
+            <button
+              onClick={() => {
+                if (document.pointerLockElement) {
+                  try {
+                    document.exitPointerLock();
+                  } catch {
+                    // ignore
+                  }
+                }
+                onOpenAccount(profile ? 'inventory' : 'profile', null);
+              }}
+              className="liquid-glass rounded-2xl px-2.5 py-2 text-xs font-semibold text-white flex items-center gap-1.5 hover:brightness-115 transition cursor-pointer whitespace-nowrap"
+              title={profile ? 'Il mio Account & Inventario Badge' : 'Accedi o crea account'}
+            >
+              <Award className="w-4 h-4 text-yellow-300" />
+              {profile && (
+                <span className="hidden lg:inline font-mono-tabular text-teal-200">
+                  {profile.unlockedBadges.length}/{BADGE_DEFS.length}
+                </span>
+              )}
+            </button>
+          )}
           <button
             onClick={toggleMute}
             className="liquid-glass rounded-2xl p-2 text-white hover:brightness-115 transition cursor-pointer"
@@ -928,6 +1083,50 @@ export function HospitalGame({
           </button>
         </div>
       </header>
+
+      {/* Collapsible Liquid Glass Text Chat & Voice Chat Drawer */}
+      <ChatVoicePanel
+        messages={world.chatMessages || []}
+        players={world.players}
+        localPlayerId={localPlayerId}
+        isOpen={chatOpen}
+        focusNonce={chatFocusNonce}
+        voiceActive={voice.voiceActive}
+        muted={voice.muted}
+        deafened={voice.deafened}
+        proximityMode={voice.proximityMode}
+        micError={voice.micError}
+        speakingIds={voice.speakingIds}
+        onDismissMicError={voice.dismissMicError}
+        onClose={() => {
+          chatFocusedRef.current = false;
+          setChatOpen(false);
+        }}
+        onSendMessage={onSendChat}
+        onInputFocusChange={(focused) => {
+          chatFocusedRef.current = focused;
+          if (focused) keysRef.current.clear();
+        }}
+        onJoinVoice={voice.joinVoice}
+        onLeaveVoice={voice.leaveVoice}
+        onToggleMute={voice.toggleMute}
+        onToggleDeafen={voice.toggleDeafen}
+        onToggleProximity={voice.toggleProximityMode}
+        onViewPlayerProfile={
+          onOpenAccount
+            ? (uid) => {
+                if (document.pointerLockElement) {
+                  try {
+                    document.exitPointerLock();
+                  } catch {
+                    // ignore
+                  }
+                }
+                onOpenAccount('profile', uid);
+              }
+            : undefined
+        }
+      />
 
       {/* Subtle latest event / error toast */}
       {errorMessage ? (
@@ -954,21 +1153,55 @@ export function HospitalGame({
               <X className="w-4 h-4" />
             </button>
           </div>
-          <div className="p-3 space-y-2 max-h-48 overflow-y-auto clinical-scroll">
-            {playerList.map((pl) => (
-              <div key={pl.id} className="flex items-center justify-between gap-2 text-xs">
-                <div className="flex items-center gap-2 min-w-0">
-                  <span
-                    className="w-2.5 h-2.5 rounded-sm shrink-0"
-                    style={{ backgroundColor: SCRUB_COLORS[pl.scrubColor].hex }}
-                  />
-                  <span className="font-semibold text-white truncate">
-                    {pl.name} {pl.id === localPlayerId ? '(Tu)' : ''}
-                  </span>
+          <div className="p-3 space-y-2 max-h-64 overflow-y-auto clinical-scroll">
+            {playerList.map((pl) => {
+              const isMe = pl.id === localPlayerId;
+              const targetUid = isMe ? profile?.uid ?? pl.accountUid : pl.accountUid;
+              return (
+                <div
+                  key={pl.id}
+                  className="rounded-xl bg-white/[0.04] border border-white/10 p-2 flex flex-col gap-1.5 text-xs"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span
+                        className="w-2.5 h-2.5 rounded-sm shrink-0"
+                        style={{ backgroundColor: SCRUB_COLORS[pl.scrubColor].hex }}
+                      />
+                      <span className="font-semibold text-white truncate">
+                        {pl.name} {isMe ? '(Tu)' : ''}
+                      </span>
+                    </div>
+                    {pl.topTier && pl.topTier !== 'none' && <TierChip tier={pl.topTier} />}
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] text-white/55 truncate">{pl.role}</span>
+                    {onOpenAccount && targetUid ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (document.pointerLockElement) {
+                            try {
+                              document.exitPointerLock();
+                            } catch {
+                              // ignore
+                            }
+                          }
+                          setShowPlayersDrawer(false);
+                          onOpenAccount('profile', isMe ? null : targetUid);
+                        }}
+                        className="px-2 py-0.5 rounded-lg bg-teal-500/20 hover:bg-teal-500/35 border border-teal-300/40 text-[10px] font-bold text-teal-200 cursor-pointer whitespace-nowrap"
+                      >
+                        {isMe ? 'Mio Profilo' : 'Vedi Profilo'}
+                        {pl.badgeCount !== undefined ? ` (${pl.badgeCount})` : ''}
+                      </button>
+                    ) : (
+                      <span className="text-[10px] text-white/35">Ospite</span>
+                    )}
+                  </div>
                 </div>
-                <span className="text-white/55 truncate max-w-[105px]">{pl.role}</span>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       )}

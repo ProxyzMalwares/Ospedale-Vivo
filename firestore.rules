@@ -1,0 +1,269 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Reusable hardened helpers
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isValidRole(role) {
+      return role in [
+        'Medico di Urgenza',
+        'Cardiologo',
+        'Rianimatore',
+        'Infermiere Triage'
+      ];
+    }
+
+    function isValidScrubColor(color) {
+      return color in ['teal', 'navy', 'burgundy', 'slate'];
+    }
+
+    function isValidBadgeList(list, maxLen) {
+      return list is list
+        && list.size() <= maxLen
+        && list.hasOnly([
+          'primo_turno',
+          'accettazione_br',
+          'mano_ferma_br',
+          'diagnosta_br',
+          'triage_ag',
+          'salva_vite_ag',
+          'shock_ag',
+          'farmacista_ag',
+          'primario_or',
+          'cuore_doro_or',
+          'maestro_defib_or',
+          'leggenda_or'
+        ]);
+    }
+
+    function isValidStat(val, maxVal) {
+      return val is int && val >= 0 && val <= maxVal;
+    }
+
+    function badgesMatchStats(data) {
+      return (!('accettazione_br' in data.unlockedBadges) || data.patientsCheckedIn >= 3)
+        && (!('diagnosta_br' in data.unlockedBadges) || data.ecgAttached >= 2)
+        && (!('mano_ferma_br' in data.unlockedBadges) || data.cprPerformed >= 10)
+        && (!('triage_ag' in data.unlockedBadges) || data.patientsCheckedIn >= 15)
+        && (!('salva_vite_ag' in data.unlockedBadges) || data.patientsSaved >= 5)
+        && (!('shock_ag' in data.unlockedBadges) || data.defibShocks >= 5)
+        && (!('farmacista_ag' in data.unlockedBadges) || data.medsGiven >= 10)
+        && (!('primario_or' in data.unlockedBadges) || data.patientsSaved >= 20)
+        && (!('cuore_doro_or' in data.unlockedBadges) || data.cprPerformed >= 50)
+        && (!('maestro_defib_or' in data.unlockedBadges) || data.defibShocks >= 15)
+        && (!('leggenda_or' in data.unlockedBadges) || data.totalScore >= 3000);
+    }
+
+    function isValidProfile(data, uid) {
+      return data.keys().hasAll([
+          'uid',
+          'displayName',
+          'role',
+          'scrubColor',
+          'bio',
+          'isPublic',
+          'patientsSaved',
+          'patientsCheckedIn',
+          'ecgAttached',
+          'defibShocks',
+          'cprPerformed',
+          'medsGiven',
+          'totalScore',
+          'unlockedBadges',
+          'featuredBadges',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'displayName',
+          'role',
+          'scrubColor',
+          'bio',
+          'isPublic',
+          'patientsSaved',
+          'patientsCheckedIn',
+          'ecgAttached',
+          'defibShocks',
+          'cprPerformed',
+          'medsGiven',
+          'totalScore',
+          'unlockedBadges',
+          'featuredBadges',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.uid is string
+        && data.uid == uid
+        && isValidId(data.uid)
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 24
+        && data.role is string
+        && isValidRole(data.role)
+        && data.scrubColor is string
+        && isValidScrubColor(data.scrubColor)
+        && data.bio is string
+        && data.bio.size() <= 160
+        && data.isPublic is bool
+        && isValidStat(data.patientsSaved, 1000000)
+        && isValidStat(data.patientsCheckedIn, 1000000)
+        && isValidStat(data.ecgAttached, 1000000)
+        && isValidStat(data.defibShocks, 1000000)
+        && isValidStat(data.cprPerformed, 1000000)
+        && isValidStat(data.medsGiven, 1000000)
+        && isValidStat(data.totalScore, 10000000)
+        && isValidBadgeList(data.unlockedBadges, 12)
+        && isValidBadgeList(data.featuredBadges, 3)
+        && data.unlockedBadges.hasAll(data.featuredBadges)
+        && badgesMatchStats(data)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPrivateUser(data, uid) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'createdAt', 'updatedAt'])
+        && data.uid is string
+        && data.uid == uid
+        && isValidId(data.uid)
+        && data.email is string
+        && data.email.size() <= 160
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Public doctor profile (ZERO PII)
+    match /profiles/{uid} {
+      allow get: if isSignedIn()
+        && isValidId(uid)
+        && (isOwner(uid) || existing().isPublic == true);
+
+      // Enforced server-side query boundary: only explicitly public profiles can be listed
+      allow list: if isSignedIn() && resource.data.isPublic == true;
+
+      allow create: if isVerified()
+        && isValidId(uid)
+        && isOwner(uid)
+        && isValidProfile(incoming(), uid)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && incoming().patientsSaved == 0
+        && incoming().patientsCheckedIn == 0
+        && incoming().ecgAttached == 0
+        && incoming().defibShocks == 0
+        && incoming().cprPerformed == 0
+        && incoming().medsGiven == 0
+        && incoming().totalScore == 0
+        && incoming().unlockedBadges.hasOnly(['primo_turno'])
+        && incoming().featuredBadges.hasOnly(['primo_turno']);
+
+      allow update: if isVerified()
+        && isValidId(uid)
+        && isOwner(uid)
+        && isValidProfile(incoming(), uid)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Update public profile presentation & equipped featured badges
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'displayName',
+            'role',
+            'scrubColor',
+            'bio',
+            'isPublic',
+            'featuredBadges',
+            'updatedAt'
+          ])
+          ||
+          // Action 2: Record gameplay progress & unlock earned badges (monotonic, capped deltas)
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'patientsSaved',
+              'patientsCheckedIn',
+              'ecgAttached',
+              'defibShocks',
+              'cprPerformed',
+              'medsGiven',
+              'totalScore',
+              'unlockedBadges',
+              'updatedAt'
+            ])
+            && incoming().patientsSaved >= existing().patientsSaved
+            && incoming().patientsSaved - existing().patientsSaved <= 25
+            && incoming().patientsCheckedIn >= existing().patientsCheckedIn
+            && incoming().patientsCheckedIn - existing().patientsCheckedIn <= 50
+            && incoming().ecgAttached >= existing().ecgAttached
+            && incoming().ecgAttached - existing().ecgAttached <= 50
+            && incoming().defibShocks >= existing().defibShocks
+            && incoming().defibShocks - existing().defibShocks <= 50
+            && incoming().cprPerformed >= existing().cprPerformed
+            && incoming().cprPerformed - existing().cprPerformed <= 200
+            && incoming().medsGiven >= existing().medsGiven
+            && incoming().medsGiven - existing().medsGiven <= 80
+            && incoming().totalScore >= existing().totalScore
+            && incoming().totalScore - existing().totalScore <= 10000
+            && incoming().unlockedBadges.hasAll(existing().unlockedBadges)
+          )
+        );
+
+      allow delete: if false;
+    }
+
+    // Strictly owner-only private PII document
+    match /users/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && isOwner(uid);
+      allow list: if false;
+
+      allow create: if isVerified()
+        && isValidId(uid)
+        && isOwner(uid)
+        && isValidPrivateUser(incoming(), uid)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerified()
+        && isValidId(uid)
+        && isOwner(uid)
+        && isValidPrivateUser(incoming(), uid)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'updatedAt']);
+
+      allow delete: if false;
+    }
+  }
+}

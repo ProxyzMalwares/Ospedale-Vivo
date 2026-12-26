@@ -149,6 +149,11 @@ export interface Player {
   walking: boolean;
   heldItems: ItemType[];
   actionsCompleted: number;
+  voiceEnabled?: boolean;
+  voiceMuted?: boolean;
+  accountUid?: string;
+  badgeCount?: number;
+  topTier?: 'none' | 'bronze' | 'silver' | 'gold';
 }
 
 export interface RoomDef {
@@ -225,6 +230,23 @@ export interface WorldSummary {
   createdAt: number;
 }
 
+export interface ChatMessage {
+  id: string;
+  playerId: string;
+  playerName: string;
+  role: DoctorRole;
+  scrubColor: ScrubColor;
+  text: string;
+  timestamp: number;
+  accountUid?: string;
+}
+
+export interface VoiceSignalPayload {
+  kind: 'offer' | 'answer' | 'ice';
+  sdp?: RTCSessionDescriptionInit;
+  candidate?: RTCIceCandidateInit;
+}
+
 export interface WorldState {
   id: string;
   name: string;
@@ -236,6 +258,7 @@ export interface WorldState {
   players: Record<string, Player>;
   patients: Record<string, Patient>;
   logs: EventLogEntry[];
+  chatMessages: ChatMessage[];
   tick: number;
   createdAt: number;
 }
@@ -251,6 +274,9 @@ export type ClientMessage =
       playerName: string;
       role: DoctorRole;
       scrubColor: ScrubColor;
+      accountUid?: string;
+      badgeCount?: number;
+      topTier?: 'none' | 'bronze' | 'silver' | 'gold';
     }
   | {
       type: 'world:join';
@@ -258,6 +284,9 @@ export type ClientMessage =
       playerName: string;
       role: DoctorRole;
       scrubColor: ScrubColor;
+      accountUid?: string;
+      badgeCount?: number;
+      topTier?: 'none' | 'bronze' | 'silver' | 'gold';
     }
   | { type: 'world:leave' }
   | {
@@ -280,7 +309,19 @@ export type ClientMessage =
   | { type: 'patient:defib_shock'; patientId: string; energy: number }
   | { type: 'patient:cpr'; patientId: string }
   | { type: 'patient:use_item'; patientId: string; item: ItemType }
-  | { type: 'patient:discharge'; patientId: string };
+  | { type: 'patient:discharge'; patientId: string }
+  | { type: 'chat:send'; text: string }
+  | { type: 'voice:state'; enabled: boolean; muted: boolean }
+  | { type: 'voice:signal'; targetPlayerId: string; signal: VoiceSignalPayload }
+  | {
+      type: 'account:update';
+      accountUid?: string;
+      displayName?: string;
+      role?: DoctorRole;
+      scrubColor?: ScrubColor;
+      badgeCount?: number;
+      topTier?: 'none' | 'bronze' | 'silver' | 'gold';
+    };
 
 export type ServerMessage =
   | { type: 'worlds:list'; worlds: WorldSummary[] }
@@ -290,5 +331,18 @@ export type ServerMessage =
   | { type: 'player:moved'; playerId: string; x: number; y: number; facing: number; walking: boolean }
   | { type: 'player:joined'; player: Player }
   | { type: 'player:left'; playerId: string }
+  | {
+      type: 'player:account';
+      playerId: string;
+      accountUid?: string;
+      name: string;
+      role: DoctorRole;
+      scrubColor: ScrubColor;
+      badgeCount?: number;
+      topTier?: 'none' | 'bronze' | 'silver' | 'gold';
+    }
   | { type: 'world:event'; entry: EventLogEntry }
+  | { type: 'chat:message'; message: ChatMessage }
+  | { type: 'voice:state'; playerId: string; enabled: boolean; muted: boolean }
+  | { type: 'voice:signal'; fromPlayerId: string; signal: VoiceSignalPayload }
   | { type: 'error'; message: string };

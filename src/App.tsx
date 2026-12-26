@@ -6,6 +6,7 @@ import type {
   ScrubColor,
   ServerMessage,
   TriageCode,
+  VoiceSignalPayload,
   WorldState,
   WorldSummary,
 } from './shared/types';
@@ -13,8 +14,26 @@ import { WorldLobby } from './components/WorldLobby';
 import { HospitalGame } from './components/HospitalGame';
 import { DownloadPage } from './components/DownloadPage';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { AccountModal, type AccountModalTab } from './components/AccountModal';
+import { BadgeUnlockedToast } from './components/BadgeUnlockedToast';
+import { useAccount } from './contexts/AccountContext';
+import { getHighestTier, type PublicProfileData } from './shared/badges';
+import type { IncomingVoiceSignal } from './hooks/useVoiceChat';
 
 export default function App() {
+  const {
+    profile,
+    recentlyUnlocked,
+    recordStatsDelta,
+    flushStatsNow,
+    dismissUnlockedToast,
+  } = useAccount();
+  const profileRef = useRef<PublicProfileData | null>(null);
+  profileRef.current = profile;
+
+  const [accountModalOpen, setAccountModalOpen] = useState(false);
+  const [accountModalTab, setAccountModalTab] = useState<AccountModalTab>('profile');
+  const [viewProfileUid, setViewProfileUid] = useState<string | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimerRef = useRef<number | null>(null);
   const errorTimerRef = useRef<number | null>(null);
@@ -24,6 +43,8 @@ export default function App() {
   const [activeWorld, setActiveWorld] = useState<WorldState | null>(null);
   const [localPlayerId, setLocalPlayerId] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [incomingVoiceSignal, setIncomingVoiceSignal] = useState<IncomingVoiceSignal | null>(null);
+  const voiceNonceRef = useRef(0);
   const [showDownloadPage, setShowDownloadPage] = useState(() =>
     typeof window !== 'undefined' && window.location.pathname.startsWith('/download')
   );
@@ -154,6 +175,28 @@ export default function App() {
                 };
               });
               break;
+            case 'player:account':
+              setActiveWorld((prev) => {
+                if (!prev) return prev;
+                const target = prev.players[msg.playerId];
+                if (!target) return prev;
+                return {
+                  ...prev,
+                  players: {
+                    ...prev.players,
+                    [msg.playerId]: {
+                      ...target,
+                      accountUid: msg.accountUid ?? target.accountUid,
+                      name: msg.name,
+                      role: msg.role,
+                      scrubColor: msg.scrubColor,
+                      badgeCount: msg.badgeCount,
+                      topTier: msg.topTier,
+                    },
+                  },
+                };
+              });
+              break;
             case 'world:event':
               setActiveWorld((prev) => {
                 if (!prev) return prev;
@@ -162,6 +205,43 @@ export default function App() {
                   ...prev,
                   logs: [msg.entry, ...prev.logs].slice(0, 24),
                 };
+              });
+              break;
+            case 'chat:message':
+              setActiveWorld((prev) => {
+                if (!prev) return prev;
+                const existing = prev.chatMessages || [];
+                if (existing.some((m) => m.id === msg.message.id)) return prev;
+                return {
+                  ...prev,
+                  chatMessages: [...existing, msg.message].slice(-60),
+                };
+              });
+              break;
+            case 'voice:state':
+              setActiveWorld((prev) => {
+                if (!prev) return prev;
+                const target = prev.players[msg.playerId];
+                if (!target) return prev;
+                return {
+                  ...prev,
+                  players: {
+                    ...prev.players,
+                    [msg.playerId]: {
+                      ...target,
+                      voiceEnabled: msg.enabled,
+                      voiceMuted: msg.muted,
+                    },
+                  },
+                };
+              });
+              break;
+            case 'voice:signal':
+              voiceNonceRef.current += 1;
+              setIncomingVoiceSignal({
+                fromPlayerId: msg.fromPlayerId,
+                signal: msg.signal,
+                nonce: voiceNonceRef.current,
               });
               break;
             case 'error':
@@ -195,9 +275,60 @@ export default function App() {
     };
   }, [showError]);
 
+  const openAccountModal = useCallback((tab: AccountModalTab = 'profile', targetUid: string | null = null) => {
+    setAccountModalTab(tab);
+    setViewProfileUid(targetUid);
+    setAccountModalOpen(true);
+  }, []);
+
+  const syncAccountToRoom = useCallback(
+    (prof: PublicProfileData | null) => {
+      if (!prof || !activeWorld) return;
+      send({
+        type: 'account:update',
+        accountUid: prof.uid,
+        displayName: prof.displayName,
+        role: prof.role,
+        scrubColor: prof.scrubColor,
+        badgeCount: prof.unlockedBadges.length,
+        topTier: getHighestTier(prof.unlockedBadges),
+      });
+    },
+    [activeWorld, send]
+  );
+
+  // Sync badge count/tier updates live to other doctors in the same world
+  useEffect(() => {
+    if (activeWorld && profile) {
+      syncAccountToRoom(profile);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    Boolean(activeWorld),
+    profile?.uid,
+    profile?.unlockedBadges.length,
+    profile?.displayName,
+    profile?.role,
+    profile?.scrubColor,
+  ]);
+
   const handleJoinWorld = useCallback(
     (worldId: string, playerName: string, role: DoctorRole, scrubColor: ScrubColor) => {
-      send({ type: 'world:join', worldId, playerName, role, scrubColor });
+      const p = profileRef.current;
+      send({
+        type: 'world:join',
+        worldId,
+        playerName,
+        role,
+        scrubColor,
+        ...(p
+          ? {
+              accountUid: p.uid,
+              badgeCount: p.unlockedBadges.length,
+              topTier: getHighestTier(p.unlockedBadges),
+            }
+          : {}),
+      });
     },
     [send]
   );
@@ -211,16 +342,33 @@ export default function App() {
       role: DoctorRole,
       scrubColor: ScrubColor
     ) => {
-      send({ type: 'world:create', worldName, description, maxPlayers, playerName, role, scrubColor });
+      const p = profileRef.current;
+      send({
+        type: 'world:create',
+        worldName,
+        description,
+        maxPlayers,
+        playerName,
+        role,
+        scrubColor,
+        ...(p
+          ? {
+              accountUid: p.uid,
+              badgeCount: p.unlockedBadges.length,
+              topTier: getHighestTier(p.unlockedBadges),
+            }
+          : {}),
+      });
     },
     [send]
   );
 
   const handleLeave = useCallback(() => {
+    void flushStatsNow();
     send({ type: 'world:leave' });
     setActiveWorld(null);
     setLocalPlayerId(null);
-  }, [send]);
+  }, [send, flushStatsNow]);
 
   const handleMove = useCallback(
     (x: number, y: number, facing: number, walking: boolean) => {
@@ -246,50 +394,103 @@ export default function App() {
   const handleCheckIn = useCallback(
     (patientId: string, triage: TriageCode, bedId: string) => {
       send({ type: 'patient:checkin', patientId, triage, bedId });
+      recordStatsDelta({ patientsCheckedIn: 1, totalScore: 60 });
     },
-    [send]
+    [send, recordStatsDelta]
   );
 
   const handleAttachEcg = useCallback(
     (patientId: string) => {
       send({ type: 'patient:attach_ecg', patientId });
+      recordStatsDelta({ ecgAttached: 1, totalScore: 50 });
     },
-    [send]
+    [send, recordStatsDelta]
   );
 
   const handlePlaceDefib = useCallback(
     (patientId: string) => {
       send({ type: 'patient:place_defib', patientId });
+      recordStatsDelta({ totalScore: 40 });
     },
-    [send]
+    [send, recordStatsDelta]
   );
 
   const handleShock = useCallback(
     (patientId: string, energy: number) => {
       send({ type: 'patient:defib_shock', patientId, energy });
+      recordStatsDelta({ defibShocks: 1, totalScore: 80 });
     },
-    [send]
+    [send, recordStatsDelta]
   );
 
   const handleCpr = useCallback(
     (patientId: string) => {
       send({ type: 'patient:cpr', patientId });
+      recordStatsDelta({ cprPerformed: 1, totalScore: 5 });
     },
-    [send]
+    [send, recordStatsDelta]
   );
 
   const handleUseItem = useCallback(
     (patientId: string, item: ItemType) => {
       send({ type: 'patient:use_item', patientId, item });
+      recordStatsDelta({ medsGiven: 1, totalScore: 55 });
     },
-    [send]
+    [send, recordStatsDelta]
   );
 
   const handleDischarge = useCallback(
     (patientId: string) => {
       send({ type: 'patient:discharge', patientId });
+      recordStatsDelta({ patientsSaved: 1, totalScore: 300 });
+    },
+    [send, recordStatsDelta]
+  );
+
+  const handleSendChat = useCallback(
+    (text: string) => {
+      send({ type: 'chat:send', text });
     },
     [send]
+  );
+
+  const handleSendVoiceState = useCallback(
+    (enabled: boolean, muted: boolean) => {
+      send({ type: 'voice:state', enabled, muted });
+    },
+    [send]
+  );
+
+  const handleSendVoiceSignal = useCallback(
+    (targetPlayerId: string, signal: VoiceSignalPayload) => {
+      send({ type: 'voice:signal', targetPlayerId, signal });
+    },
+    [send]
+  );
+
+  const globalOverlays = (
+    <>
+      <BadgeUnlockedToast
+        badgeIds={recentlyUnlocked}
+        onOpenInventory={() => {
+          dismissUnlockedToast();
+          openAccountModal('inventory', null);
+        }}
+        onDismiss={dismissUnlockedToast}
+      />
+      <AccountModal
+        isOpen={accountModalOpen}
+        initialTab={accountModalTab}
+        viewUid={viewProfileUid}
+        onSelectViewUid={(uid) => setViewProfileUid(uid)}
+        onClose={() => {
+          setAccountModalOpen(false);
+          setViewProfileUid(null);
+        }}
+        onProfileSynced={(prof) => syncAccountToRoom(prof)}
+      />
+      <OfflineIndicator />
+    </>
   );
 
   if (activeWorld && localPlayerId && activeWorld.players[localPlayerId]) {
@@ -310,9 +511,14 @@ export default function App() {
           onCpr={handleCpr}
           onUseItem={handleUseItem}
           onDischarge={handleDischarge}
+          onSendChat={handleSendChat}
+          onSendVoiceState={handleSendVoiceState}
+          onSendVoiceSignal={handleSendVoiceSignal}
+          incomingVoiceSignal={incomingVoiceSignal}
+          onOpenAccount={openAccountModal}
           onLeave={handleLeave}
         />
-        <OfflineIndicator />
+        {globalOverlays}
       </>
     );
   }
@@ -321,7 +527,7 @@ export default function App() {
     return (
       <>
         <DownloadPage onOpenGame={closeDownloadPage} />
-        <OfflineIndicator />
+        {globalOverlays}
       </>
     );
   }
@@ -337,8 +543,9 @@ export default function App() {
         onJoinWorld={handleJoinWorld}
         onCreateWorld={handleCreateWorld}
         onOpenDownload={openDownloadPage}
+        onOpenAccount={openAccountModal}
       />
-      <OfflineIndicator />
+      {globalOverlays}
     </>
   );
 }

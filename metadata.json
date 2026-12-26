@@ -1,6 +1,6 @@
 {
   "name": "Pronto Soccorso Vivo",
   "description": "Gioco ospedaliero multiplayer in tempo reale con personale e pazienti realistici, check-in manuale, stanze attrezzate, monitor ECG interattivi, defibrillatore e gestione delle emergenze cardiache e traumatiche.",
-  "requestFramePermissions": [],
+  "requestFramePermissions": ["microphone"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

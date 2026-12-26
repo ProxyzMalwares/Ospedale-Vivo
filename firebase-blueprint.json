@@ -1,0 +1,134 @@
+{
+  "entities": {
+    "PublicProfile": {
+      "title": "PublicProfile",
+      "description": "Public doctor account profile without PII, holding uniform preferences, lifetime career stats, and bronze/silver/gold badges.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 24
+        },
+        "role": {
+          "type": "string",
+          "enum": [
+            "Medico di Urgenza",
+            "Cardiologo",
+            "Rianimatore",
+            "Infermiere Triage"
+          ]
+        },
+        "scrubColor": {
+          "type": "string",
+          "enum": ["teal", "navy", "burgundy", "slate"]
+        },
+        "bio": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "isPublic": {
+          "type": "boolean"
+        },
+        "patientsSaved": {
+          "type": "integer"
+        },
+        "patientsCheckedIn": {
+          "type": "integer"
+        },
+        "ecgAttached": {
+          "type": "integer"
+        },
+        "defibShocks": {
+          "type": "integer"
+        },
+        "cprPerformed": {
+          "type": "integer"
+        },
+        "medsGiven": {
+          "type": "integer"
+        },
+        "totalScore": {
+          "type": "integer"
+        },
+        "unlockedBadges": {
+          "type": "array",
+          "description": "List of unlocked badge IDs (max 12)."
+        },
+        "featuredBadges": {
+          "type": "array",
+          "description": "Up to 3 equipped badge IDs showcased on the player profile card."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "role",
+        "scrubColor",
+        "bio",
+        "isPublic",
+        "patientsSaved",
+        "patientsCheckedIn",
+        "ecgAttached",
+        "defibShocks",
+        "cprPerformed",
+        "medsGiven",
+        "totalScore",
+        "unlockedBadges",
+        "featuredBadges",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PrivateUser": {
+      "title": "PrivateUser",
+      "description": "Owner-only private account metadata containing PII such as email.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/profiles/{uid}": {
+      "schema": { "$ref": "#/entities/PublicProfile" },
+      "description": "Public doctor profiles with career stats and bronze/silver/gold badges (zero PII)."
+    },
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/PrivateUser" },
+      "description": "Strictly owner-only private account records isolating email/PII."
+    }
+  }
+}

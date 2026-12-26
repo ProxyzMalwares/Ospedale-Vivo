@@ -1,9 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
-import { Plus, Users, X, ArrowRight, RefreshCw, Download } from 'lucide-react';
+import { Plus, Users, X, ArrowRight, RefreshCw, Download, Award, User } from 'lucide-react';
 import { DOCTOR_ROLES, SCRUB_COLORS } from '../shared/hospitalData';
 import type { DoctorRole, ScrubColor, WorldSummary } from '../shared/types';
 import { ASSET_URLS, ensureSpritesLoaded, getDoctorSprite } from '../game/spriteProcessor';
 import { PWAInstallButton } from './PWAInstallButton';
+import { useAccount } from '../contexts/AccountContext';
+import { BADGE_DEFS, countBadgesByTier, getHighestTier } from '../shared/badges';
+import { TierChip } from './BadgeCard';
+import type { AccountModalTab } from './AccountModal';
 
 interface WorldLobbyProps {
   worlds: WorldSummary[];
@@ -21,6 +25,7 @@ interface WorldLobbyProps {
     scrubColor: ScrubColor
   ) => void;
   onOpenDownload?: () => void;
+  onOpenAccount?: (tab?: AccountModalTab, viewUid?: string | null) => void;
 }
 
 const STORAGE_KEY = 'ps_vivo_profile_v1';
@@ -34,7 +39,9 @@ export function WorldLobby({
   onJoinWorld,
   onCreateWorld,
   onOpenDownload,
+  onOpenAccount,
 }: WorldLobbyProps) {
+  const { profile } = useAccount();
   const [playerName, setPlayerName] = useState(() => {
     try {
       const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
@@ -71,6 +78,15 @@ export function WorldLobby({
   useEffect(() => {
     ensureSpritesLoaded().then(() => setSpritesReady(true));
   }, []);
+
+  // Sync lobby doctor fields with persistent account when loaded
+  useEffect(() => {
+    if (profile) {
+      setPlayerName(profile.displayName);
+      setRole(profile.role);
+      setScrubColor(profile.scrubColor);
+    }
+  }, [profile]);
 
   useEffect(() => {
     try {
@@ -156,6 +172,28 @@ export function WorldLobby({
                 <Download className="w-4 h-4 text-sky-300" />
                 <span className="hidden md:inline">Download App</span>
                 <span className="md:hidden">App</span>
+              </button>
+            )}
+            {onOpenAccount && (
+              <button
+                onClick={() => onOpenAccount(profile ? 'inventory' : 'profile', null)}
+                className="px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 border border-white/20 text-white text-xs sm:text-sm font-semibold transition flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                title={profile ? 'Account e Inventario Badge' : 'Accedi o crea account'}
+              >
+                {profile ? (
+                  <>
+                    <Award className="w-4 h-4 text-yellow-300" />
+                    <span className="hidden md:inline max-w-[110px] truncate">{profile.displayName}</span>
+                    <span className="text-[11px] font-mono-tabular text-teal-200">
+                      {profile.unlockedBadges.length}/{BADGE_DEFS.length}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <User className="w-4 h-4 text-teal-300" />
+                    <span className="hidden sm:inline">Account</span>
+                  </>
+                )}
               </button>
             )}
             <PWAInstallButton />
@@ -271,6 +309,65 @@ export function WorldLobby({
                   })}
                 </div>
               </div>
+
+              {/* Account & Badge Inventory Quick Strip */}
+              {onOpenAccount && (
+                <div className="pt-3 border-t border-slate-800/80">
+                  {profile ? (
+                    (() => {
+                      const counts = countBadgesByTier(profile.unlockedBadges);
+                      const highest = getHighestTier(profile.unlockedBadges);
+                      return (
+                        <div className="flex flex-col gap-2.5">
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span className="text-xs font-bold text-white">Account salvato</span>
+                              <TierChip tier={highest} />
+                            </div>
+                            <div className="flex items-center gap-2 text-[11px] font-mono-tabular">
+                              <span className="text-amber-300">B:{counts.bronze}</span>
+                              <span className="text-slate-200">A:{counts.silver}</span>
+                              <span className="text-yellow-300">O:{counts.gold}</span>
+                            </div>
+                          </div>
+                          <div className="grid grid-cols-3 gap-2">
+                            <button
+                              type="button"
+                              onClick={() => onOpenAccount('profile', null)}
+                              className="py-1.5 px-2 rounded-lg bg-[#0A1118] hover:bg-slate-800 border border-slate-700 text-[11px] font-semibold text-slate-200 cursor-pointer"
+                            >
+                              Profilo
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onOpenAccount('inventory', null)}
+                              className="py-1.5 px-2 rounded-lg bg-teal-500/20 hover:bg-teal-500/30 border border-teal-400/40 text-[11px] font-bold text-teal-200 cursor-pointer"
+                            >
+                              Badge ({profile.unlockedBadges.length})
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onOpenAccount('directory', null)}
+                              className="py-1.5 px-2 rounded-lg bg-[#0A1118] hover:bg-slate-800 border border-slate-700 text-[11px] font-semibold text-slate-200 cursor-pointer"
+                            >
+                              Altri Medici
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })()
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => onOpenAccount('profile', null)}
+                      className="w-full py-2.5 px-3 rounded-xl bg-gradient-to-r from-teal-500/20 to-cyan-500/20 hover:from-teal-500/30 hover:to-cyan-500/30 border border-teal-400/35 text-xs font-bold text-teal-100 flex items-center justify-center gap-2 cursor-pointer transition"
+                    >
+                      <Award className="w-4 h-4 text-yellow-300" />
+                      <span>Crea Account e sblocca i Badge</span>
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
           </section>
 

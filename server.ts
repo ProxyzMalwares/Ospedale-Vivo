@@ -24,6 +24,7 @@ import {
   WORLD_WIDTH,
 } from './src/shared/hospitalData.ts';
 import type {
+  ChatMessage,
   ClientMessage,
   DoctorRole,
   EventLogEntry,
@@ -51,6 +52,7 @@ interface SocketMeta {
   worldId: string | null;
   playerId: string | null;
   inLobby: boolean;
+  lastChatAt?: number;
 }
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -211,6 +213,7 @@ function createWorld(
           'Turno avviato. Recati in Accettazione per effettuare il check-in manuale dei pazienti in coda.'
         ),
       ],
+      chatMessages: [],
       tick: 0,
       createdAt: Date.now(),
     },
@@ -283,6 +286,16 @@ function broadcastToWorld(world: ManagedWorld, msg: ServerMessage, exclude?: Web
   }
 }
 
+function findPlayerSocket(world: ManagedWorld, targetPlayerId: string): WebSocket | null {
+  for (const client of world.clients) {
+    const m = socketMeta.get(client);
+    if (m?.playerId === targetPlayerId && client.readyState === WebSocket.OPEN) {
+      return client;
+    }
+  }
+  return null;
+}
+
 function broadcastWorldsList() {
   const payload = JSON.stringify({
     type: 'worlds:list',
@@ -321,12 +334,35 @@ function leaveCurrentWorld(ws: WebSocket) {
   broadcastWorldsList();
 }
 
+function sanitizeAccountUid(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 128) return undefined;
+  return /^[a-zA-Z0-9_-]+$/.test(trimmed) ? trimmed : undefined;
+}
+
+function sanitizeBadgeCount(raw: unknown): number | undefined {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return undefined;
+  return Math.max(0, Math.min(12, Math.floor(raw)));
+}
+
+function sanitizeTopTier(raw: unknown): 'none' | 'bronze' | 'silver' | 'gold' | undefined {
+  return raw === 'none' || raw === 'bronze' || raw === 'silver' || raw === 'gold'
+    ? raw
+    : undefined;
+}
+
 function joinWorld(
   ws: WebSocket,
   world: ManagedWorld,
   playerName: string,
   role: DoctorRole,
-  scrubColor: ScrubColor
+  scrubColor: ScrubColor,
+  accountMeta?: {
+    accountUid?: string;
+    badgeCount?: number;
+    topTier?: 'none' | 'bronze' | 'silver' | 'gold';
+  }
 ) {
   const meta = socketMeta.get(ws);
   if (!meta) return;
@@ -345,6 +381,10 @@ function joinWorld(
   const playerCount = Object.keys(world.state.players).length;
   const offsetAngle = (playerCount * 1.4) % (Math.PI * 2);
 
+  const safeUid = sanitizeAccountUid(accountMeta?.accountUid);
+  const safeBadgeCount = sanitizeBadgeCount(accountMeta?.badgeCount);
+  const safeTopTier = sanitizeTopTier(accountMeta?.topTier);
+
   const player: Player = {
     id: playerId,
     name: safeName,
@@ -358,6 +398,11 @@ function joinWorld(
     walking: false,
     heldItems: [],
     actionsCompleted: 0,
+    voiceEnabled: false,
+    voiceMuted: false,
+    ...(safeUid ? { accountUid: safeUid } : {}),
+    ...(safeBadgeCount !== undefined ? { badgeCount: safeBadgeCount } : {}),
+    ...(safeTopTier ? { topTier: safeTopTier } : {}),
   };
 
   world.state.players[playerId] = player;
@@ -437,7 +482,11 @@ function handleWorldMessage(ws: WebSocket, msg: ClientMessage) {
       msg.maxPlayers || 8,
       false
     );
-    joinWorld(ws, world, msg.playerName, msg.role, msg.scrubColor);
+    joinWorld(ws, world, msg.playerName, msg.role, msg.scrubColor, {
+      accountUid: msg.accountUid,
+      badgeCount: msg.badgeCount,
+      topTier: msg.topTier,
+    });
     return;
   }
 
@@ -448,7 +497,11 @@ function handleWorldMessage(ws: WebSocket, msg: ClientMessage) {
       sendJson(ws, { type: 'worlds:list', worlds: buildWorldSummaries() });
       return;
     }
-    joinWorld(ws, world, msg.playerName, msg.role, msg.scrubColor);
+    joinWorld(ws, world, msg.playerName, msg.role, msg.scrubColor, {
+      accountUid: msg.accountUid,
+      badgeCount: msg.badgeCount,
+      topTier: msg.topTier,
+    });
     return;
   }
 
@@ -921,6 +974,97 @@ function handleWorldMessage(ws: WebSocket, msg: ClientMessage) {
         `${patient.name} dimesso in buone condizioni da ${player.name}! (+300 pt)`
       );
       broadcastToWorld(world, { type: 'world:state', state: world.state });
+      broadcastWorldsList();
+      return;
+    }
+
+    case 'chat:send': {
+      const now = Date.now();
+      if (meta.lastChatAt && now - meta.lastChatAt < 250) return;
+      const text = String(msg.text ?? '').replace(/[\r\n\t]+/g, ' ').trim().slice(0, 280);
+      if (!text) return;
+      meta.lastChatAt = now;
+      const message: ChatMessage = {
+        id: randomUUID(),
+        playerId: player.id,
+        playerName: player.name,
+        role: player.role,
+        scrubColor: player.scrubColor,
+        text,
+        timestamp: now,
+        ...(player.accountUid ? { accountUid: player.accountUid } : {}),
+      };
+      world.state.chatMessages.push(message);
+      if (world.state.chatMessages.length > 60) {
+        world.state.chatMessages.splice(0, world.state.chatMessages.length - 60);
+      }
+      broadcastToWorld(world, { type: 'chat:message', message });
+      return;
+    }
+
+    case 'voice:state': {
+      player.voiceEnabled = Boolean(msg.enabled);
+      player.voiceMuted = Boolean(msg.muted);
+      broadcastToWorld(world, {
+        type: 'voice:state',
+        playerId: player.id,
+        enabled: player.voiceEnabled,
+        muted: player.voiceMuted,
+      });
+      return;
+    }
+
+    case 'voice:signal': {
+      if (!msg.targetPlayerId || msg.targetPlayerId === player.id) return;
+      const sig = msg.signal;
+      if (!sig || (sig.kind !== 'offer' && sig.kind !== 'answer' && sig.kind !== 'ice')) return;
+      const targetWs = findPlayerSocket(world, msg.targetPlayerId);
+      if (!targetWs) return;
+      sendJson(targetWs, {
+        type: 'voice:signal',
+        fromPlayerId: player.id,
+        signal: sig,
+      });
+      return;
+    }
+
+    case 'account:update': {
+      const safeUid = sanitizeAccountUid(msg.accountUid);
+      const safeBadgeCount = sanitizeBadgeCount(msg.badgeCount);
+      const safeTopTier = sanitizeTopTier(msg.topTier);
+      if (safeUid) player.accountUid = safeUid;
+      if (msg.displayName !== undefined) {
+        const cleaned = msg.displayName.replace(/[\r\n\t]+/g, ' ').trim().slice(0, 24);
+        if (cleaned) player.name = cleaned;
+      }
+      if (
+        msg.role === 'Medico di Urgenza' ||
+        msg.role === 'Cardiologo' ||
+        msg.role === 'Rianimatore' ||
+        msg.role === 'Infermiere Triage'
+      ) {
+        player.role = msg.role;
+      }
+      if (
+        msg.scrubColor === 'teal' ||
+        msg.scrubColor === 'navy' ||
+        msg.scrubColor === 'burgundy' ||
+        msg.scrubColor === 'slate'
+      ) {
+        player.scrubColor = msg.scrubColor;
+      }
+      if (safeBadgeCount !== undefined) player.badgeCount = safeBadgeCount;
+      if (safeTopTier) player.topTier = safeTopTier;
+      broadcastToWorld(world, {
+        type: 'player:account',
+        playerId: player.id,
+        accountUid: player.accountUid,
+        name: player.name,
+        role: player.role,
+        scrubColor: player.scrubColor,
+        badgeCount: player.badgeCount,
+        topTier: player.topTier,
+      });
       broadcastWorldsList();
       return;
     }
