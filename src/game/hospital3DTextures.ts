@@ -38,11 +38,16 @@ export function createFloorPbr1024(
     const y = hash2(3.1, i) * S;
     const r = 28 + hash2(i, i * 0.5) * 90;
     const light = i % 2 === 0;
-    const grad = ctxA.createRadialGradient(x, y, 2, x, y, r);
-    grad.addColorStop(0, light ? 'rgba(255,255,255,0.055)' : 'rgba(100,116,139,0.032)');
-    grad.addColorStop(1, 'rgba(255,255,255,0)');
-    ctxA.fillStyle = grad;
-    ctxA.fillRect(x - r, y - r, r * 2, r * 2);
+    // Wrap clouds across texture boundaries so repeated flooring has no visible seams.
+    for (const ox of [-S, 0, S]) for (const oy of [-S, 0, S]) {
+      const px = x + ox, py = y + oy;
+      if (px + r < 0 || py + r < 0 || px - r > S || py - r > S) continue;
+      const grad = ctxA.createRadialGradient(px, py, 2, px, py, r);
+      grad.addColorStop(0, light ? 'rgba(255,255,255,0.055)' : 'rgba(100,116,139,0.032)');
+      grad.addColorStop(1, 'rgba(255,255,255,0)');
+      ctxA.fillStyle = grad;
+      ctxA.fillRect(px - r, py - r, r * 2, r * 2);
+    }
   }
 
   // Fine mineral flecks characteristic of real commercial hospital vinyl/linoleum
@@ -65,13 +70,20 @@ export function createFloorPbr1024(
   const ctxN = cNorm.getContext('2d')!;
   ctxN.fillStyle = 'rgb(128,128,255)';
   ctxN.fillRect(0, 0, S, S);
+  // Low-amplitude aggregate relief breaks up perfectly flat specular highlights.
+  for (let i = 0; i < 14000; i++) {
+    const x = hash2(i, 11.2) * (S - 3);
+    const y = hash2(19.4, i) * (S - 3);
+    ctxN.fillStyle = i % 2 ? 'rgb(133,125,255)' : 'rgb(123,131,255)';
+    ctxN.fillRect(x, y, 1 + hash2(i, 6.2) * 2, 1 + hash2(i, 8.3) * 2);
+  }
 
   const cRough = document.createElement('canvas');
   cRough.width = S;
   cRough.height = S;
   const ctxR = cRough.getContext('2d')!;
-  // Very glossy polished wax coating (low roughness value ~38)
-  ctxR.fillStyle = 'rgb(38,38,38)';
+  // Satin-polished vinyl has a broad highlight rather than a perfect mirror finish.
+  ctxR.fillStyle = 'rgb(86,86,86)';
   ctxR.fillRect(0, 0, S, S);
 
   // Subtle scuff streaks for realistic polish variation
@@ -88,7 +100,6 @@ export function createFloorPbr1024(
     ctxA.lineWidth = 2;
     ctxR.strokeStyle = 'rgb(145,145,145)';
     ctxR.lineWidth = 3;
-    ctxN.fillStyle = 'rgb(128,96,245)';
     for (let i = 0; i <= tiles; i++) {
       const p = i * step;
       ctxA.beginPath();
@@ -99,7 +110,9 @@ export function createFloorPbr1024(
       ctxA.stroke();
       ctxR.strokeRect(p, 0, 2, S);
       ctxR.strokeRect(0, p, S, 2);
+      ctxN.fillStyle = 'rgb(96,128,245)';
       ctxN.fillRect(p - 1, 0, 3, S);
+      ctxN.fillStyle = 'rgb(128,96,245)';
       ctxN.fillRect(0, p - 1, S, 3);
     }
   }

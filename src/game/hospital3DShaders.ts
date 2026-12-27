@@ -42,6 +42,8 @@ export function createFresnelGlassMaterial(): THREE.ShaderMaterial {
         vec3 col = mix(uBaseColor, uRimColor, clamp(fresnel * 0.9 + streak * 0.08, 0.0, 1.0));
         float alpha = clamp(0.14 + fresnel * 0.48, 0.12, 0.62);
         gl_FragColor = vec4(col, alpha);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
       }
     `,
     transparent: true,
@@ -83,6 +85,8 @@ export function createVolumetricConeMaterial(colorHex: number, opacity = 0.16): 
         float verticalFade = smoothstep(0.0, 0.85, vUv.y);
         float alpha = uOpacity * edge * verticalFade;
         gl_FragColor = vec4(uColor, alpha);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
       }
     `,
     transparent: true,

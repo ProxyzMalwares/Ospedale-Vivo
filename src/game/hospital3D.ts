@@ -5,6 +5,8 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import {
   BEDS,
   ITEMS,
@@ -213,7 +215,7 @@ export class Hospital3DEngine {
     this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 0.84;
+    this.renderer.toneMappingExposure = 0.95;
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     if (!this.isSoftwareGl) {
       this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -262,6 +264,8 @@ export class Hospital3DEngine {
       gradePass.uniforms.uDarkness.value = 0.18;
       gradePass.uniforms.uWarmth.value = 0.015;
       this.composer.addPass(gradePass);
+      // Convert the linear HDR result to the renderer's tone mapping and output color space.
+      this.composer.addPass(new OutputPass());
     }
 
     this.attachInputListeners();
@@ -274,7 +278,7 @@ export class Hospital3DEngine {
 
   private setupLighting() {
     // Physically balanced Italian hospital daylight bounce — crisp shadows, zero overexposure
-    const hemi = new THREE.HemisphereLight(0xf1f5f9, 0x64748b, 0.68);
+    const hemi = new THREE.HemisphereLight(0xe7f2ff, 0x9b9b91, 0.62);
     hemi.position.set(24, 10, 14);
     this.scene.add(hemi);
 
@@ -293,11 +297,13 @@ export class Hospital3DEngine {
       dir.shadow.camera.near = 2;
       dir.shadow.camera.far = 70;
       dir.shadow.bias = -0.0005;
+      dir.shadow.normalBias = 0.025;
+      dir.shadow.camera.updateProjectionMatrix();
     }
 
     // Recessed corridor ceiling LED downlights with realistic inverse-square falloff (decay=2)
     for (let cx = 6; cx <= 42; cx += 6) {
-      const p = new THREE.PointLight(0xf8fcff, 0.36, 14, 2);
+      const p = new THREE.PointLight(0xf1f7ff, 0.65, 10, 2);
       p.position.set(cx, HOSPITAL_CEILING_Y - 0.28, 14);
       this.scene.add(p);
     }
@@ -306,7 +312,7 @@ export class Hospital3DEngine {
       if (r.type === 'corridor') continue;
       const cx = (r.x + r.w / 2) * WORLD_SCALE;
       const cz = (r.y + r.h / 2) * WORLD_SCALE;
-      const p = new THREE.PointLight(0xffffff, 0.42, 15, 2);
+      const p = new THREE.PointLight(0xfff7eb, 0.7, 11, 2);
       p.position.set(cx, HOSPITAL_CEILING_Y - 0.28, cz);
       this.scene.add(p);
     }
@@ -359,10 +365,10 @@ export class Hospital3DEngine {
         normalMap: pbr.normalMap,
         normalScale: new THREE.Vector2(0.32, 0.32),
         roughnessMap: pbr.roughnessMap,
-        roughness: 0.26,
+        roughness: 1.0,
         metalness: 0.04,
-        clearcoat: 0.85,
-        clearcoatRoughness: 0.14,
+        clearcoat: 0.55,
+        clearcoatRoughness: 0.26,
         transparent: !this.isSoftwareGl,
         opacity: this.isSoftwareGl ? 1.0 : 0.84,
       });
@@ -510,12 +516,30 @@ export class Hospital3DEngine {
       metalness: 0.08,
     });
 
+    // A soft contact gradient anchors walls even where shadow maps are unavailable.
+    const contactPositions: number[] = [];
+    const contactUvs: number[] = [];
+    const addContactStrip = (x0: number, z0: number, x1: number, z1: number, dx: number, dz: number) => {
+      const y = 0.007;
+      contactPositions.push(
+        x0, y, z0, x1, y, z1, x1 + dx, y, z1 + dz,
+        x0, y, z0, x1 + dx, y, z1 + dz, x0 + dx, y, z0 + dz
+      );
+      contactUvs.push(0, 0.5, 0, 0.5, 1, 0.5, 0, 0.5, 1, 0.5, 1, 0.5);
+    };
     for (const w of WALLS) {
       const ww = w.w * WORLD_SCALE;
       const wh = w.h * WORLD_SCALE;
       const cx = (w.x + w.w / 2) * WORLD_SCALE;
       const cz = (w.y + w.h / 2) * WORLD_SCALE;
       const span = Math.max(ww, wh);
+      const x0 = cx - ww / 2, x1 = cx + ww / 2;
+      const z0 = cz - wh / 2, z1 = cz + wh / 2;
+      const reach = 0.32;
+      addContactStrip(x0, z0, x1, z0, 0, -reach);
+      addContactStrip(x0, z1, x1, z1, 0, reach);
+      addContactStrip(x0, z0, x0, z1, -reach, 0);
+      addContactStrip(x1, z0, x1, z1, reach, 0);
 
       if (w.isGlass) {
         const wall = new THREE.Mesh(
@@ -563,6 +587,22 @@ export class Hospital3DEngine {
         this.scene.add(wall);
       }
     }
+    const gradient = new Uint8Array(64 * 4);
+    for (let i = 0; i < 64; i++) {
+      gradient.set([255, 255, 255, Math.round(255 * Math.pow(1 - i / 63, 2))], i * 4);
+    }
+    const contactMap = new THREE.DataTexture(gradient, 64, 1, THREE.RGBAFormat);
+    contactMap.magFilter = THREE.LinearFilter;
+    contactMap.minFilter = THREE.LinearFilter;
+    contactMap.needsUpdate = true;
+    const contactGeometry = new THREE.BufferGeometry();
+    contactGeometry.setAttribute('position', new THREE.Float32BufferAttribute(contactPositions, 3));
+    contactGeometry.setAttribute('uv', new THREE.Float32BufferAttribute(contactUvs, 2));
+    this.scene.add(new THREE.Mesh(contactGeometry, new THREE.MeshBasicMaterial({
+      map: contactMap, color: 0x354353, transparent: true, opacity: 0.24,
+      depthWrite: false, side: THREE.DoubleSide,
+      polygonOffset: true, polygonOffsetFactor: -1,
+    })));
   }
 
   /**
@@ -928,7 +968,7 @@ export class Hospital3DEngine {
       group.add(shadow);
 
       // 1. White molded ergonomic ICU bed frame + twin casters + side safety rails (Image 2!)
-      const bedBase = new THREE.Mesh(new THREE.BoxGeometry(bw * 0.9, 0.16, bd * 0.86), whiteMoldedMat);
+      const bedBase = new THREE.Mesh(new RoundedBoxGeometry(bw * 0.9, 0.16, bd * 0.86, 2, 0.06), whiteMoldedMat);
       bedBase.position.y = 0.5;
       bedBase.castShadow = !this.isSoftwareGl;
       group.add(bedBase);
@@ -942,21 +982,21 @@ export class Hospital3DEngine {
       }
 
       // Rounded headboard & footboard molded panels
-      const headboard = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.58, bd * 0.98), whiteMoldedMat);
+      const headboard = new THREE.Mesh(new RoundedBoxGeometry(0.09, 0.58, bd * 0.98, 2, 0.04), whiteMoldedMat);
       headboard.position.set(-bw / 2 + 0.04, 0.86, 0);
-      const footboard = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.44, bd * 0.94), whiteMoldedMat);
+      const footboard = new THREE.Mesh(new RoundedBoxGeometry(0.08, 0.44, bd * 0.94, 2, 0.035), whiteMoldedMat);
       footboard.position.set(bw / 2 - 0.04, 0.78, 0);
       group.add(headboard, footboard);
 
       // Side safety rails
       for (const sz of [-1, 1]) {
-        const rail = new THREE.Mesh(new THREE.BoxGeometry(bw * 0.52, 0.26, 0.04), whiteMoldedMat);
+        const rail = new THREE.Mesh(new RoundedBoxGeometry(bw * 0.52, 0.26, 0.04, 2, 0.018), whiteMoldedMat);
         rail.position.set(-0.22, 0.82, sz * (bd / 2 - 0.02));
         group.add(rail);
       }
 
       // Thick plush clinical mattress + pillow
-      const mattress = new THREE.Mesh(new THREE.BoxGeometry(bw - 0.12, 0.2, bd - 0.1), mattressMat);
+      const mattress = new THREE.Mesh(new RoundedBoxGeometry(bw - 0.12, 0.2, bd - 0.1, 3, 0.08), mattressMat);
       mattress.position.y = 0.68;
       mattress.receiveShadow = !this.isSoftwareGl;
       group.add(mattress);
@@ -1025,7 +1065,7 @@ export class Hospital3DEngine {
       const lyingPatientGroup = new THREE.Group();
       lyingPatientGroup.position.set(0, 0.81, 0);
       lyingPatientGroup.visible = false;
-      const blanketMesh = new THREE.Mesh(new THREE.BoxGeometry(bw * 0.62, 0.19, bd * 0.82), blanketMat);
+      const blanketMesh = new THREE.Mesh(new RoundedBoxGeometry(bw * 0.62, 0.19, bd * 0.82, 3, 0.075), blanketMat);
       blanketMesh.position.set(bw * 0.11, 0.04, 0);
       blanketMesh.castShadow = !this.isSoftwareGl;
       lyingPatientGroup.add(blanketMesh);
@@ -1182,6 +1222,13 @@ export class Hospital3DEngine {
       const isVertical = sd > sw;
       const pos = worldTo3D(s.x + s.w / 2, s.y + s.h / 2);
       g.position.set(pos.x, 0, pos.z);
+      const contact = new THREE.Mesh(
+        new THREE.PlaneGeometry(sw * 1.3, sd * 1.5),
+        new THREE.MeshBasicMaterial({ map: this.shadowTex, transparent: true, opacity: 0.42, depthWrite: false })
+      );
+      contact.rotation.x = -Math.PI / 2;
+      contact.position.y = 0.012;
+      g.add(contact);
 
       // Rotate side shelves so front always faces cleanly into the room center
       const shelfLen = isVertical ? sd : sw;
@@ -1352,8 +1399,16 @@ export class Hospital3DEngine {
     const g = new THREE.Group();
     g.position.set(pos.x, 0, pos.z);
 
+    const contact = new THREE.Mesh(
+      new THREE.PlaneGeometry(rw * 1.18, rd * 1.5),
+      new THREE.MeshBasicMaterial({ map: this.shadowTex, transparent: true, opacity: 0.45, depthWrite: false })
+    );
+    contact.rotation.x = -Math.PI / 2;
+    contact.position.y = 0.012;
+    g.add(contact);
+
     const desk = new THREE.Mesh(
-      new THREE.BoxGeometry(rw, 1.12, rd),
+      new RoundedBoxGeometry(rw, 1.12, rd, 2, 0.045),
       new THREE.MeshPhysicalMaterial({ color: 0xf4f7fa, roughness: 0.32, clearcoat: 0.45 })
     );
     desk.position.y = 0.56;
@@ -1369,7 +1424,7 @@ export class Hospital3DEngine {
     g.add(frontAccent);
 
     const top = new THREE.Mesh(
-      new THREE.BoxGeometry(rw + 0.14, 0.08, rd + 0.14),
+      new RoundedBoxGeometry(rw + 0.14, 0.08, rd + 0.14, 2, 0.035),
       new THREE.MeshStandardMaterial({ map: this.steelTex, roughness: 0.24, metalness: 0.85 })
     );
     top.position.y = 1.16;
